@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://spectrum4:changeme@db:5432/spectrum4_crm"
     secret_key: str = "dev-secret-key-change-in-production-min-32-chars"
     debug: bool = False
+    # Key material for encrypting stored third-party credentials. Falls back to
+    # SECRET_KEY; set it separately so rotating SECRET_KEY doesn't orphan them.
+    encryption_key: str = ""
 
     # Session cookie hardening
     https_only: bool = False  # set True behind TLS in production

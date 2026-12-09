@@ -258,6 +258,20 @@ app.add_middleware(
     https_only=settings.https_only,
 )
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Defence-in-depth headers on every API response (independent of the nginx layer)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    # Never let browsers/proxies cache authenticated JSON. Files set their own policy.
+    if response.headers.get("content-type", "").startswith("application/json"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    # Share links carry a bearer token in the URL; don't leak it via Referer.
+    if request.url.path.startswith("/api/share/"):
+        response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 

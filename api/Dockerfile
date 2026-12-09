@@ -43,4 +43,6 @@ EXPOSE 8000
 
 # entrypoint.sh runs as root, fixes /app/uploads ownership, then execs as appuser.
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips='*'"]
+# FORWARDED_ALLOW_IPS limits which proxies may set X-Forwarded-For. '*' would let any
+# client spoof its IP, defeating per-IP rate limits and falsifying audit-log IPs.
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}\""]

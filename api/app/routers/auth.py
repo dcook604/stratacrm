@@ -56,6 +56,19 @@ _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_DURATION = timedelta(minutes=15)
 
 
+# Verified against when the account doesn't exist, so response time doesn't reveal
+# whether an email is registered (bcrypt dominates login latency).
+_DUMMY_HASH = bcrypt.hashpw(b"timing-equalisation-placeholder", bcrypt.gensalt(rounds=12))
+
+
+def _invalidate_other_sessions(user: User) -> datetime:
+    """Revoke every session cookie issued before now (password change/reset)."""
+    now = datetime.now(timezone.utc)
+    user.sessions_valid_after = now
+    user.last_activity_at = now
+    return now
+
+
 def _build_reset_link(raw_token: str) -> str:
     """Build the reset URL from configured APP_BASE_URL, never from request headers.
 
@@ -99,6 +112,7 @@ def login(
     ).scalar_one_or_none()
 
     if not user or not user.is_active:
+        bcrypt.checkpw(body.password.encode(), _DUMMY_HASH)
         # Log failed login attempt (no user found — log with email only)
         log_action(db, action="failed_login", entity_type="user",
                    changes={"email": body.email.lower(), "reason": "user_not_found_or_inactive"},
@@ -135,6 +149,7 @@ def login(
     now = datetime.now(timezone.utc)
     user.last_login_at = now
     user.last_activity_at = now
+    request.session["login_at"] = int(now.timestamp())
     log_action(db, action="login", entity_type="user", entity_id=user.id,
                actor_id=user.id, actor_email=user.email, request=request)
     db.commit()
@@ -191,11 +206,11 @@ def change_password(
         body.new_password.encode(), bcrypt.gensalt(rounds=12)
     ).decode()
     current_user.password_reset_required = False
-    # Rotate login timestamp so the absolute session timer resets for this session
-    # and any other active sessions (other devices) are forced to re-authenticate
-    now = datetime.now(timezone.utc)
-    current_user.last_login_at = now
-    current_user.last_activity_at = now
+    # Rotate login timestamp so any other active sessions (other devices) are forced to
+    # re-authenticate; re-stamp this session so it stays valid.
+    now = _invalidate_other_sessions(current_user)
+    current_user.last_login_at = now  # restart the absolute session timer for this session
+    request.session["login_at"] = int(now.timestamp())
 
     log_action(db, action="update", entity_type="user", entity_id=current_user.id,
                changes={"password": "changed"},
@@ -293,6 +308,7 @@ def reset_password(
     user.password_reset_token = None
     user.password_reset_token_expires_at = None
     user.password_reset_required = False
+    _invalidate_other_sessions(user)
 
     log_action(
         db, action="password_reset", entity_type="user", entity_id=user.id,
@@ -463,6 +479,7 @@ def admin_reset_password(
     user.password_reset_required = False
     user.password_reset_token = None
     user.password_reset_token_expires_at = None
+    _invalidate_other_sessions(user)
 
     log_action(
         db, action="update", entity_type="user", entity_id=user.id,
@@ -494,6 +511,7 @@ def admin_assign_temp_password(
     user.password_reset_required = True
     user.password_reset_token = None
     user.password_reset_token_expires_at = None
+    _invalidate_other_sessions(user)
 
     log_action(
         db, action="update", entity_type="user", entity_id=user.id,

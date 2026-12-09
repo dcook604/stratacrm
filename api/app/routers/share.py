@@ -157,10 +157,9 @@ def get_shared_media(token: str, doc_id: int, thumb: bool = False):
         return FileResponse(
             path=serve_path,
             media_type=media_type,
-            headers={
-                "Content-Disposition": f'{"inline" if is_inline else "attachment"}; filename="{doc.original_filename or "file"}"',
-                "Cache-Control": "private, max-age=3600",
-            },
+            filename=doc.original_filename or "file",
+            content_disposition_type="inline" if is_inline else "attachment",
+            headers={"Cache-Control": "private, max-age=3600"},
         )
     finally:
         db.close()

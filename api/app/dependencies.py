@@ -28,6 +28,18 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
 
     now = datetime.now(timezone.utc)
 
+    # Session revocation: the cookie is a stateless signed blob, so it cannot be revoked
+    # server-side. Each session records its issue time at login; password change/reset
+    # sets users.sessions_valid_after, which invalidates every session issued before it.
+    if user.sessions_valid_after is not None:
+        issued = request.session.get("login_at")
+        if not isinstance(issued, int) or issued < int(user.sessions_valid_after.timestamp()):
+            request.session.clear()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired. Please log in again.",
+            )
+
     # Idle timeout
     last_activity = user.last_activity_at
     if last_activity and (now - last_activity) > _IDLE_TIMEOUT:
