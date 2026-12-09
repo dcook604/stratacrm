@@ -26,6 +26,39 @@ from app.utils.media import (
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
+_ZIP = (b"PK\x03\x04",)
+_OLE = (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",)
+# Leading-bytes signatures per declared MIME type. The client-supplied Content-Type and
+# filename are untrusted, so the file's real contents must agree with them.
+_MAGIC: dict[str, tuple[bytes, ...]] = {
+    "application/pdf": (b"%PDF-",),
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+    "image/gif": (b"GIF87a", b"GIF89a"),
+    "application/msword": _OLE,
+    "application/vnd.ms-excel": _OLE,
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": _ZIP,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _ZIP,
+}
+_VIDEO_MAGIC_AT_4 = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip")
+_VIDEO_MAGIC_AT_0 = (b"\x1aE\xdf\xa3", b"RIFF", b"OggS", b"\x00\x00\x01\xba", b"\x00\x00\x01\xb3")
+
+
+def _content_matches_type(path: str, mime: str) -> bool:
+    """True if the file's leading bytes are consistent with its declared MIME type."""
+    with open(path, "rb") as f:
+        head = f.read(4096)
+    if not head:
+        return False
+    if mime == "image/webp":
+        return head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if mime == "text/plain":
+        return b"\x00" not in head
+    if mime.startswith("video/"):
+        return head[4:8] in _VIDEO_MAGIC_AT_4 or head.startswith(_VIDEO_MAGIC_AT_0)
+    sigs = _MAGIC.get(mime)
+    return bool(sigs) and head.startswith(sigs)
+
 _VALID_ENTITY_TYPES: set[str] = {
     "lot",
     "party",
@@ -139,21 +172,28 @@ async def upload_document(
             )
 
     os.makedirs(settings.uploads_dir, exist_ok=True)
-    safe_name = os.path.basename(file.filename or "upload")
-    storage_filename = f"{entity_type}_{entity_id}_{doc_safe(safe_name)}"
-    storage_path = os.path.join(settings.uploads_dir, storage_filename)
+    safe_name = doc_safe(os.path.basename(file.filename or "upload"))
+    storage_filename = f"{entity_type}_{entity_id}_{safe_name}"
+    base, ext = os.path.splitext(storage_filename)
 
-    if os.path.exists(storage_path):
-        base, ext = os.path.splitext(storage_filename)
-        counter = 1
-        while os.path.exists(storage_path):
-            storage_path = os.path.join(settings.uploads_dir, f"{base}_{counter}{ext}")
-            counter += 1
-
-    # Stream to disk in chunks — avoids loading large videos into memory
+    # Stream to disk in chunks — avoids loading large videos into memory.
+    # Opened with "x" (O_EXCL) so two concurrent uploads of the same name can't clobber
+    # each other; on collision we pick the next numbered name.
     total_bytes = 0
+    storage_path = None
+    fout = None
+    counter = 0
+    while fout is None:
+        candidate = os.path.join(
+            settings.uploads_dir, storage_filename if counter == 0 else f"{base}_{counter}{ext}"
+        )
+        try:
+            fout = open(candidate, "xb")
+            storage_path = candidate
+        except FileExistsError:
+            counter += 1
     try:
-        with open(storage_path, "wb") as fout:
+        with fout:
             while True:
                 chunk = await file.read(_CHUNK)
                 if not chunk:
@@ -162,6 +202,11 @@ async def upload_document(
                 if total_bytes > _MAX_BYTES:
                     raise HTTPException(status_code=413, detail="File exceeds 2 GB limit.")
                 fout.write(chunk)
+        if not _content_matches_type(storage_path, file.content_type or ""):
+            raise HTTPException(
+                status_code=422,
+                detail="File contents do not match the declared file type.",
+            )
     except HTTPException:
         if os.path.exists(storage_path):
             os.unlink(storage_path)
@@ -318,7 +363,7 @@ def download_document(
         path=doc.storage_path,
         media_type=doc.mime_type or "application/octet-stream",
         filename=doc.original_filename or "download",
-        headers={"Content-Disposition": f'{disposition}; filename="{doc.original_filename or "download"}"'},
+        content_disposition_type=disposition,
     )
 
 
@@ -347,9 +392,7 @@ def thumbnail_document(
     return Response(
         content=data,
         media_type="image/jpeg",
-        headers={
-            "Content-Disposition": f'inline; filename="thumb_{doc.original_filename or "image"}"'
-        },
+        headers={"Content-Disposition": "inline"},
     )
 
 

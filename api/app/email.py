@@ -29,6 +29,12 @@ def send_email(
     Send a transactional email.
     Returns True on success, False on failure.
     """
+    # Reject CR/LF in header values: they would let a caller-controlled subject or
+    # address inject extra headers (e.g. Bcc) or a second message body.
+    if any(c in v for v in (to_address, subject) for c in "\r\n"):
+        log.error("email_rejected_header_injection", to=to_address[:100])
+        return False
+
     try:
         msg = MIMEMultipart("mixed")
         msg["From"] = f"{settings.mail_from_name} <{settings.mail_from}>"
@@ -53,11 +59,15 @@ def send_email(
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
             smtp.ehlo()
             # Upgrade to TLS if the server supports it
+            tls_active = False
             if smtp.has_extn("STARTTLS"):
                 smtp.starttls()
                 smtp.ehlo()
-            # Only attempt login if the server advertises AUTH and credentials are set
+                tls_active = True
+            # Only authenticate over TLS, so credentials never cross the wire in clear text
             if settings.smtp_username and settings.smtp_password and smtp.has_extn("AUTH"):
+                if not tls_active:
+                    raise RuntimeError("SMTP server offers AUTH without STARTTLS; refusing to send credentials in clear text")
                 smtp.login(settings.smtp_username, settings.smtp_password)
             smtp.sendmail(settings.mail_from, [to_address], msg.as_string())
 

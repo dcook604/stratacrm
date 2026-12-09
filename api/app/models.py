@@ -18,6 +18,8 @@ from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, relationship
 from sqlalchemy.sql import func
 
+from app.crypto import EncryptedText
+
 
 class Base(DeclarativeBase):
     pass
@@ -176,6 +178,8 @@ class User(Base):
     failed_login_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime(timezone=True), nullable=True)
     last_activity_at = Column(DateTime(timezone=True), nullable=True)
+    # Sessions issued before this instant are rejected (set on password change/reset)
+    sessions_valid_after = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -555,8 +559,9 @@ class EmailIngestConfig(Base):
     id = Column(Integer, primary_key=True)
     enabled = Column(Boolean, nullable=False, default=False)
     ai_provider = Column(String(50), nullable=False, default="anthropic")
-    anthropic_api_key = Column(String(500), nullable=True)
-    deepseek_api_key = Column(String(500), nullable=True)
+    # Credentials below are encrypted at rest (see app/crypto.py)
+    anthropic_api_key = Column(EncryptedText, nullable=True)
+    deepseek_api_key = Column(EncryptedText, nullable=True)
     # Legacy Gmail columns (kept for DB compatibility, unused by IMAP poller)
     gmail_poll_label = Column(String(200), nullable=False, default="CRM-Inbound")
     gmail_credentials_json = Column(Text, nullable=True)
@@ -566,7 +571,7 @@ class EmailIngestConfig(Base):
     imap_host = Column(String(500), nullable=True)
     imap_port = Column(Integer, nullable=True)
     imap_username = Column(String(300), nullable=True)
-    imap_password = Column(String(500), nullable=True)
+    imap_password = Column(EncryptedText, nullable=True)
     imap_use_ssl = Column(Boolean, nullable=False, default=True)
     imap_mailbox = Column(String(200), nullable=False, default="INBOX")
     poll_interval_minutes = Column(Integer, nullable=False, default=10)

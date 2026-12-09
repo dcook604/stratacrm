@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import SessionLocal, get_db
-from app.dependencies import get_current_user, require_csrf, require_write
+from app.dependencies import get_current_user, require_admin, require_csrf, require_write
 from app.models import EmailIngestConfig, User
 from app.services.email_ingest import poll_imap, test_imap_connection
 
@@ -120,7 +120,7 @@ def get_config(
 def update_config(
     body: EmailIngestConfigUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_write),
+    _: User = Depends(require_admin),
 ):
     config = _get_config(db)
 
@@ -159,7 +159,7 @@ def update_config(
 @router.delete("/config/imap")
 def disconnect_imap(
     db: Session = Depends(get_db),
-    _: User = Depends(require_write),
+    _: User = Depends(require_admin),
 ):
     """Clear IMAP credentials and disable polling."""
     config = _get_config(db)
@@ -175,7 +175,7 @@ def disconnect_imap(
 @router.post("/test", response_model=TestResult)
 def test_connection(
     db: Session = Depends(get_db),
-    _: User = Depends(require_write),
+    _: User = Depends(require_admin),
 ):
     """Attempt an IMAP login and return success/error."""
     config = _get_config(db)
